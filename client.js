@@ -29,6 +29,11 @@ window.__ModuleLoader__.load({
         noCoupons: '这个账号下没查到优惠券',
         updated: '更新于',
         balance: '余额',
+        importHint: '把 AccessKey JSON 复制到剪贴板，再点一下卡片',
+        importJson: '剪贴板里没有 AccessKey JSON：把 {"akId":"…","akSecret":"…"} 整行复制后再点卡片',
+        importFail: '从剪贴板读取失败：允许剪贴板权限后重试，或手动写 ~/.dsh/aliyun-coupon.json',
+        importOk: '已保存 AccessKey',
+        reimport: '从剪贴板重新录入 AK',
       },
       en: {
         title: 'Aliyun student coupon',
@@ -47,6 +52,11 @@ window.__ModuleLoader__.load({
         noCoupons: 'No coupons found for this account',
         updated: 'updated',
         balance: 'balance',
+        importHint: 'Copy the AccessKey JSON to the clipboard, then click this card',
+        importJson: 'No AccessKey JSON in the clipboard: copy {"akId":"…","akSecret":"…"} first',
+        importFail: 'Could not read the clipboard: allow clipboard access, or write ~/.dsh/aliyun-coupon.json manually',
+        importOk: 'AccessKey saved',
+        reimport: 'Import AK from clipboard again',
       },
     }
     const text = (() => {
@@ -69,6 +79,7 @@ window.__ModuleLoader__.load({
       '.asc-sub{display:flex;gap:8px;min-width:0;font-size:11px;color:var(--dsw-alias-label-tertiary,#8a93a3);white-space:nowrap;overflow:hidden}',
       '.asc-grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}',
       '.asc-warn{font-size:11px;color:var(--dsw-alias-state-warning-primary,#b45309);white-space:normal;word-break:break-word}',
+      '.asc-link{font-size:11px;color:var(--dsw-alias-brand-primary,#4c6ef5);text-decoration:underline;cursor:pointer;align-self:flex-start}',
       '[data-slot="sidebar.footer.action"]:has(>.asc-root){flex-wrap:wrap;align-items:stretch}',
       '[data-slot="sidebar.footer.action"]:has(>.asc-root.rail){flex-direction:column;align-items:center;justify-content:flex-start}',
     ].join('')
@@ -144,15 +155,56 @@ window.__ModuleLoader__.load({
     function Card(props) {
       const wide = props?.wide !== false
       const [state, load] = useSnapshot()
+      const [note, setNote] = useState('')
       const payload = state.payload
       const focus = payload?.focus ?? null
       const ratio = focus && focus.nominal ? Math.min(100, Math.max(0, (focus.used / focus.nominal) * 100)) : 0
       const headline = focus ? money(focus.remaining) : '—'
+
+      const importAk = useCallback(async () => {
+        setNote('')
+        try {
+          if (!navigator.clipboard?.readText) {
+            setNote(text.importFail)
+            return
+          }
+          const raw = await navigator.clipboard.readText()
+          let data = null
+          try {
+            data = JSON.parse(String(raw ?? '').trim())
+          } catch {
+            data = null
+          }
+          const akId = data?.akId ?? data?.accessKeyId ?? data?.AccessKeyId
+          const akSecret = data?.akSecret ?? data?.accessKeySecret ?? data?.AccessKeySecret
+          const stsToken = data?.stsToken ?? data?.securityToken ?? data?.SecurityToken
+          if (!akId || !akSecret) {
+            setNote(text.importJson)
+            return
+          }
+          const response = await fetch(`${ROUTE}/setup`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ akId, akSecret, stsToken }),
+          })
+          const body = await response.json().catch(() => null)
+          if (!response.ok) {
+            setNote(body?.error || text.importFail)
+            return
+          }
+          await load(false)
+          setNote(text.importOk)
+        } catch {
+          setNote(text.importFail)
+        }
+      }, [load])
+
       const activate = event => {
         if (event?.key && event.key !== 'Enter' && event.key !== ' ') return
         event?.preventDefault?.()
         event?.stopPropagation?.()
-        void load(true)
+        if (payload && payload.configured === false) void importAk()
+        else void load(true)
       }
 
       const style = h('style', { key: 'asc-style' }, CSS)
@@ -234,10 +286,33 @@ window.__ModuleLoader__.load({
 
       if (payload?.error) {
         children.push(h('div', { className: 'asc-warn', key: 'error' }, payload.error))
+        children.push(
+          h(
+            'div',
+            {
+              className: 'asc-link',
+              key: 'reimport',
+              role: 'button',
+              tabIndex: 0,
+              onClick: event => {
+                event.preventDefault()
+                event.stopPropagation()
+                void importAk()
+              },
+              onKeyDown: event => {
+                if (event?.key !== 'Enter' && event?.key !== ' ') return
+                event.preventDefault()
+                event.stopPropagation()
+                void importAk()
+              },
+            },
+            text.reimport,
+          ),
+        )
       } else if (payload && payload.configured === false) {
         children.push(
           h('div', { className: 'asc-sub', key: 'hint' }, h('span', { className: 'asc-grow' }, payload.hint || text.unconfigured)),
-          h('div', { className: 'asc-warn', key: 'hint2' }, `${text.writeTo} ~/.dsh/aliyun-coupon.json`),
+          h('div', { className: 'asc-warn', key: 'hint2' }, text.importHint),
         )
       } else if (payload && (!payload.coupons || payload.coupons.length === 0)) {
         children.push(h('div', { className: 'asc-warn', key: 'none' }, text.noCoupons))
@@ -246,6 +321,8 @@ window.__ModuleLoader__.load({
       } else if (!payload) {
         children.push(h('div', { className: 'asc-sub', key: 'loading' }, h('span', { className: 'asc-grow' }, text.refreshing)))
       }
+
+      if (note) children.push(h('div', { className: 'asc-warn', key: 'note' }, note))
 
       return h(
         'div',

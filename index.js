@@ -9,7 +9,7 @@
  */
 
 import { createHash, createHmac, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -422,6 +422,58 @@ export function summarizeCoupons(rawCoupons) {
   }
 }
 
+// ---------------------------------------------------------------- 录入 AccessKey
+
+function readBody(request, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    request.on('data', chunk => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('too-large'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    request.on('error', reject)
+  })
+}
+
+/** 校验浏览器提交的 AccessKey 字段，返回 null 表示格式不对。 */
+function normalizeSetup(input) {
+  if (!input || typeof input !== 'object') return null
+  const akId = String(input.akId ?? input.accessKeyId ?? input.AccessKeyId ?? '').trim()
+  const akSecret = String(input.akSecret ?? input.accessKeySecret ?? input.AccessKeySecret ?? '').trim()
+  const stsToken = String(input.stsToken ?? input.securityToken ?? input.SecurityToken ?? '').trim()
+  if (!/^[A-Za-z0-9._-]{8,64}$/.test(akId)) return null
+  if (akSecret.length < 8 || akSecret.length > 128 || /\s/.test(akSecret)) return null
+  if (stsToken && (stsToken.length > 2048 || /\s/.test(stsToken))) return null
+  return { akId, akSecret, stsToken }
+}
+
+async function saveCredentials(credentials) {
+  let existing = {}
+  try {
+    const raw = await readFile(CONFIG_PATH, 'utf8')
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed
+  } catch {
+    // 没有旧配置或旧配置损坏，直接覆盖
+  }
+  const next = { ...existing, akId: credentials.akId, akSecret: credentials.akSecret }
+  if (credentials.stsToken) next.stsToken = credentials.stsToken
+  else delete next.stsToken
+  await mkdir(join(homedir(), '.dsh'), { recursive: true })
+  await writeFile(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  try {
+    await chmod(CONFIG_PATH, 0o600)
+  } catch {
+    // Windows 等文件系统可能不支持 chmod，忽略
+  }
+}
+
 // ---------------------------------------------------------------- 路由防护与响应
 
 function isLoopback(request) {
@@ -611,8 +663,46 @@ export function apply(ctx, config = {}) {
     sendJson(response, 200, payload())
   }
 
+  const setup = async (request, response) => {
+    const rejection = requestGuard(request, 'POST')
+    if (rejection) {
+      sendJson(response, rejection.status, { ok: false, error: rejection.error })
+      return
+    }
+    let raw
+    try {
+      raw = await readBody(request, 4096)
+    } catch {
+      sendJson(response, 400, { ok: false, error: '请求过大' })
+      return
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      sendJson(response, 400, { ok: false, error: '内容不是合法 JSON' })
+      return
+    }
+    const credentials = normalizeSetup(parsed)
+    if (!credentials) {
+      sendJson(response, 400, { ok: false, error: 'AccessKey 格式不正确' })
+      return
+    }
+    try {
+      await saveCredentials(credentials)
+    } catch {
+      sendJson(response, 500, { ok: false, error: '保存失败，检查配置文件权限' })
+      return
+    }
+    await refresh()
+    sendJson(response, 200, payload())
+  }
+
   ctx.effect(() =>
     ctx.webServer.register({ kind: 'exact', path: `${ROUTE_PREFIX}/overview`, handler: overview }),
+  )
+  ctx.effect(() =>
+    ctx.webServer.register({ kind: 'exact', path: `${ROUTE_PREFIX}/setup`, handler: setup }),
   )
   ctx.effect(() =>
     ctx.webServer.register({ kind: 'exact', path: `${ROUTE_PREFIX}/refresh`, handler: manualRefresh }),
