@@ -29,11 +29,17 @@ window.__ModuleLoader__.load({
         noCoupons: '这个账号下没查到优惠券',
         updated: '更新于',
         balance: '余额',
-        importHint: '把 AccessKey JSON 复制到剪贴板，再点一下卡片',
+        importHint: '把 AccessKey ID 和 Secret 复制到剪贴板，再点卡片',
+        pasteHint: '把 AccessKey ID 和 Secret 一起粘贴到下面',
+        pastePlaceholder: 'AccessKey ID 和 Secret（格式随意）',
+        save: '保存并绑定',
+        fromClipboard: '从剪贴板粘贴',
+        cancel: '取消',
+        parseFail: '没识别出 AccessKey：确认 ID（LTAI 开头）和 Secret 都粘贴完整了',
         importJson: '剪贴板里没有 AccessKey JSON：把 {"akId":"…","akSecret":"…"} 整行复制后再点卡片',
         importFail: '从剪贴板读取失败：允许剪贴板权限后重试，或手动写 ~/.dsh/aliyun-coupon.json',
         importOk: '已保存 AccessKey',
-        reimport: '从剪贴板重新录入 AK',
+        reimport: '重新绑定 AccessKey',
       },
       en: {
         title: 'Aliyun student coupon',
@@ -52,11 +58,17 @@ window.__ModuleLoader__.load({
         noCoupons: 'No coupons found for this account',
         updated: 'updated',
         balance: 'balance',
-        importHint: 'Copy the AccessKey JSON to the clipboard, then click this card',
+        importHint: 'Copy the AccessKey ID and Secret to the clipboard, then click this card',
+        pasteHint: 'Paste the AccessKey ID and Secret together below',
+        pastePlaceholder: 'AccessKey ID and Secret (any layout)',
+        save: 'Save',
+        fromClipboard: 'Paste from clipboard',
+        cancel: 'Cancel',
+        parseFail: 'Could not find an AccessKey: paste both the ID (starts with LTAI) and the Secret',
         importJson: 'No AccessKey JSON in the clipboard: copy {"akId":"…","akSecret":"…"} first',
         importFail: 'Could not read the clipboard: allow clipboard access, or write ~/.dsh/aliyun-coupon.json manually',
         importOk: 'AccessKey saved',
-        reimport: 'Import AK from clipboard again',
+        reimport: 'Bind AccessKey again',
       },
     }
     const text = (() => {
@@ -80,6 +92,11 @@ window.__ModuleLoader__.load({
       '.asc-grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}',
       '.asc-warn{font-size:11px;color:var(--dsw-alias-state-warning-primary,#b45309);white-space:normal;word-break:break-word}',
       '.asc-link{font-size:11px;color:var(--dsw-alias-brand-primary,#4c6ef5);text-decoration:underline;cursor:pointer;align-self:flex-start}',
+      '.asc-root.asc-setup{cursor:default}',
+      '.asc-input{width:100%;box-sizing:border-box;resize:vertical;min-height:52px;border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.3));border-radius:6px;background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary,#1f2430);font:inherit;font-size:11px;line-height:16px;padding:6px 8px}',
+      '.asc-row{display:flex;gap:6px;flex-wrap:wrap}',
+      '.asc-btn{border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.3));border-radius:6px;background:var(--dsw-alias-brand-primary,#4c6ef5);color:#fff;font:inherit;font-size:11px;line-height:16px;padding:4px 10px;cursor:pointer}',
+      '.asc-btn-ghost{background:transparent;color:var(--dsw-alias-label-secondary,#5b6472)}',
       '[data-slot="sidebar.footer.action"]:has(>.asc-root){flex-wrap:wrap;align-items:stretch}',
       '[data-slot="sidebar.footer.action"]:has(>.asc-root.rail){flex-direction:column;align-items:center;justify-content:flex-start}',
     ].join('')
@@ -152,59 +169,108 @@ window.__ModuleLoader__.load({
       return lines.join('\n')
     }
 
+    function parseCredentialText(raw) {
+      const source = String(raw ?? '').trim()
+      if (!source) return null
+      let akId = ''
+      let akSecret = ''
+      let stsToken = ''
+      if (source.startsWith('{')) {
+        try {
+          const data = JSON.parse(source)
+          akId = String(data?.akId ?? data?.accessKeyId ?? data?.AccessKeyId ?? '')
+          akSecret = String(data?.akSecret ?? data?.accessKeySecret ?? data?.AccessKeySecret ?? '')
+          stsToken = String(data?.stsToken ?? data?.securityToken ?? data?.SecurityToken ?? '')
+        } catch {}
+      }
+      if (!akId) {
+        const m = source.match(/(?:access\s*key\s*id|accesskeyid|akid|ak_id)\s*[:：=\s]*\s*([A-Za-z0-9._-]{8,64})/i)
+        if (m) akId = m[1]
+      }
+      if (!akSecret) {
+        const m = source.match(/(?:access\s*key\s*secret|accesskeysecret|aksecret|ak_secret)\s*[:：=\s]*\s*([A-Za-z0-9/+._=-]{8,128})/i)
+        if (m) akSecret = m[1]
+      }
+      if (!akId) {
+        const m = source.match(/\b(LTAI[A-Za-z0-9._-]{8,56})\b/)
+        if (m) akId = m[1]
+      }
+      if (!akSecret) {
+        const tokens = source.match(/[A-Za-z0-9/+._=-]{8,128}/g) || []
+        const skip = /^(accesskey|accesskeyid|accesskeysecret|akid|aksecret|secret|secretkey|id)$/i
+        const candidates = tokens.filter(t => t !== akId && !skip.test(t))
+        const pick = candidates.find(t => /\d/.test(t) && /[A-Za-z]/.test(t)) || candidates[0] || ''
+        akSecret = pick
+      }
+      akId = akId.trim()
+      akSecret = akSecret.trim()
+      stsToken = stsToken.trim()
+      if (!akId || !akSecret) return null
+      if (!/^[A-Za-z0-9._-]{8,64}$/.test(akId) || /\s/.test(akSecret)) return null
+      return { akId, akSecret, stsToken }
+    }
+
     function Card(props) {
       const wide = props?.wide !== false
       const [state, load] = useSnapshot()
       const [note, setNote] = useState('')
+      const [pasted, setPasted] = useState('')
+      const [showForm, setShowForm] = useState(false)
       const payload = state.payload
       const focus = payload?.focus ?? null
       const ratio = focus && focus.nominal ? Math.min(100, Math.max(0, (focus.used / focus.nominal) * 100)) : 0
       const headline = focus ? money(focus.remaining) : '—'
 
-      const importAk = useCallback(async () => {
+      const saveCredentialText = useCallback(async rawText => {
         setNote('')
+        const parsed = parseCredentialText(rawText)
+        if (!parsed) {
+          setNote(text.parseFail)
+          return false
+        }
+        try {
+          const response = await fetch(`${ROUTE}/setup`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ akId: parsed.akId, akSecret: parsed.akSecret, stsToken: parsed.stsToken }),
+          })
+          const body = await response.json().catch(() => null)
+          if (!response.ok) {
+            setNote(body?.error || text.importFail)
+            return false
+          }
+          await load(false)
+          setNote(text.importOk)
+          setPasted('')
+          setShowForm(false)
+          return true
+        } catch {
+          setNote(text.importFail)
+          return false
+        }
+      }, [load])
+
+      const readClipboard = useCallback(async () => {
         try {
           if (!navigator.clipboard?.readText) {
             setNote(text.importFail)
             return
           }
           const raw = await navigator.clipboard.readText()
-          let data = null
-          try {
-            data = JSON.parse(String(raw ?? '').trim())
-          } catch {
-            data = null
-          }
-          const akId = data?.akId ?? data?.accessKeyId ?? data?.AccessKeyId
-          const akSecret = data?.akSecret ?? data?.accessKeySecret ?? data?.AccessKeySecret
-          const stsToken = data?.stsToken ?? data?.securityToken ?? data?.SecurityToken
-          if (!akId || !akSecret) {
-            setNote(text.importJson)
-            return
-          }
-          const response = await fetch(`${ROUTE}/setup`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ akId, akSecret, stsToken }),
-          })
-          const body = await response.json().catch(() => null)
-          if (!response.ok) {
-            setNote(body?.error || text.importFail)
-            return
-          }
-          await load(false)
-          setNote(text.importOk)
+          setPasted(raw)
+          await saveCredentialText(raw)
         } catch {
           setNote(text.importFail)
         }
-      }, [load])
+      }, [saveCredentialText])
+
+      const formVisible = showForm || Boolean(payload && payload.configured === false)
 
       const activate = event => {
         if (event?.key && event.key !== 'Enter' && event.key !== ' ') return
         event?.preventDefault?.()
         event?.stopPropagation?.()
-        if (payload && payload.configured === false) void importAk()
-        else void load(true)
+        void load(true)
       }
 
       const style = h('style', { key: 'asc-style' }, CSS)
@@ -224,6 +290,59 @@ window.__ModuleLoader__.load({
           style,
           h('span', { className: 'asc-value' }, headline),
         )
+      }
+
+      if (formVisible) {
+        const formChildren = [
+          style,
+          h(
+            'div',
+            { className: 'asc-head', key: 'head' },
+            h('span', { className: 'asc-title' }, text.title),
+          ),
+          h('div', { className: 'asc-sub', key: 'hint' }, h('span', { className: 'asc-grow' }, text.pasteHint)),
+          h('textarea', {
+            className: 'asc-input',
+            key: 'input',
+            rows: 3,
+            value: pasted,
+            placeholder: text.pastePlaceholder,
+            spellCheck: false,
+            onChange: event => setPasted(event.target.value),
+          }),
+          h(
+            'div',
+            { className: 'asc-row', key: 'row' },
+            h('button', { className: 'asc-btn', type: 'button', onClick: () => void saveCredentialText(pasted) }, text.save),
+            h(
+              'button',
+              { className: 'asc-btn asc-btn-ghost', type: 'button', onClick: () => void readClipboard() },
+              text.fromClipboard,
+            ),
+          ),
+        ]
+        if (payload && payload.configured !== false) {
+          formChildren.push(
+            h(
+              'div',
+              {
+                className: 'asc-link',
+                key: 'cancel',
+                role: 'button',
+                tabIndex: 0,
+                onClick: event => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setShowForm(false)
+                  setNote('')
+                },
+              },
+              text.cancel,
+            ),
+          )
+        }
+        if (note) formChildren.push(h('div', { className: 'asc-warn', key: 'note' }, note))
+        return h('div', { className: 'asc-root asc-setup' }, formChildren)
       }
 
       const title = focus?.hasStudent ? text.title : text.generic
@@ -251,7 +370,7 @@ window.__ModuleLoader__.load({
           ),
         )
         if (focus.expiry) {
-          const left = focus.daysLeft != null ? `（${focus.daysLeft} ${text.days}${focus.daysLeft < 0 ? '' : ''}）` : ''
+          const left = focus.daysLeft != null ? `（${focus.daysLeft} ${text.days}）` : ''
           children.push(
             h(
               'div',
@@ -297,22 +416,19 @@ window.__ModuleLoader__.load({
               onClick: event => {
                 event.preventDefault()
                 event.stopPropagation()
-                void importAk()
+                setNote('')
+                setShowForm(true)
               },
               onKeyDown: event => {
                 if (event?.key !== 'Enter' && event?.key !== ' ') return
                 event.preventDefault()
                 event.stopPropagation()
-                void importAk()
+                setNote('')
+                setShowForm(true)
               },
             },
             text.reimport,
           ),
-        )
-      } else if (payload && payload.configured === false) {
-        children.push(
-          h('div', { className: 'asc-sub', key: 'hint' }, h('span', { className: 'asc-grow' }, payload.hint || text.unconfigured)),
-          h('div', { className: 'asc-warn', key: 'hint2' }, text.importHint),
         )
       } else if (payload && (!payload.coupons || payload.coupons.length === 0)) {
         children.push(h('div', { className: 'asc-warn', key: 'none' }, text.noCoupons))
@@ -338,7 +454,6 @@ window.__ModuleLoader__.load({
         children,
       )
     }
-
     return {
       inject: ['slots'],
       apply(ctx) {

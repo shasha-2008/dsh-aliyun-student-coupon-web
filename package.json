@@ -1,6 +1,6 @@
 {
   "name": "dsh-aliyun-student-coupon-web",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "DSH 网页版/桌面版插件：在侧栏页脚显示阿里云 300 元学生认证优惠券的余额、已用额度、到期时间与下次可领时间。",
   "license": "MIT",
